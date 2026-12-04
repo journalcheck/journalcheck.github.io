@@ -293,7 +293,8 @@
   function fee(src) {
     if (src.apc_usd != null) return { usd: src.apc_usd, text: src.apc_usd === 0 ? "No publication fee" : `APC US$${src.apc_usd.toLocaleString()}` };
     if (src.is_in_doaj || src.is_oa) return { usd: null, text: "Open access, fee not recorded" };
-    return { usd: 0, text: "Subscription (no fee to publish closed)" };
+    // no recorded fee is not the same as no fee: hybrid journals charge for open access and some charge page fees
+    return { usd: null, text: "Not recorded; check for page or open-access charges" };
   }
   async function rankJournals(sem, counts, opt) {
     const t = T(), noProfile = !Object.keys(sem.profile.sub).length;
@@ -329,6 +330,7 @@
       .filter((j) => j.scope == null || j.scope >= t.scopeMin)
       .filter((j) => j.v.n > 0 ? true : (j.share >= t.kwShareMin && (noProfile || (j.scope != null && j.scope >= t.kwScopeMin))))
       .filter((j) => !opt.oaOnly || j.s.is_oa)
+      // a journal with no recorded fee is kept and labelled as unknown, never counted as free
       .filter((j) => opt.maxFee == null || j.fee.usd == null || j.fee.usd <= opt.maxFee)
       .sort((a, b) => b.score - a.score).slice(0, 10);
   }
@@ -491,9 +493,10 @@
           ${kind !== "conference" ? col("Journals", js, journalCard, "No journal matched. Try broader keywords or remove a filter.", "is-j") : ""}
           ${kind !== "journal" ? col("Conferences (computer science)", cs, confCard, "No tracked conference matched. Conference deadlines cover computer science only for now.", "is-c") : ""}
         </div>`;
-      say(SEM_PAUSED
+      say((SEM_PAUSED
         ? `Done, with keywords only: OpenAlex has paused its free meaning-level search because of heavy load, so these are ranked by matching papers since ${SINCE()}. Search again in a minute for the full ranking.`
-        : `Done. Ranked by meaning-level similarity, matching papers since ${SINCE()} and scope; high-risk journals were removed.`);
+        : `Done. Ranked by meaning-level similarity, matching papers since ${SINCE()} and scope; high-risk journals were removed.`)
+        + (opt.maxFee != null && js.some((j) => j.fee.usd == null) ? " Journals with no recorded fee are kept under your fee limit, so check their fees." : ""));
       out.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (err) {
       say(`<span class="err">${esc(err.message || "Something went wrong.")}</span>`);
