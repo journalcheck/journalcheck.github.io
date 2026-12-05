@@ -7,7 +7,7 @@ script loads the local submit.html in headless Chrome, answers OpenAlex
 requests from the cache, removes the paper itself from search results (so it
 cannot find itself), and scores where the paper's real venue ranks.
 
-Usage:  python3 eval/replay.py [--ids W1,W2] [--out eval/replay_results.json] [--show]
+Usage:  python3 eval/replay.py [--ids W1,W2] [--out eval/replay_results.json] [--show] [--tune '{"sem2": true}']
 """
 import argparse, collections, functools, gzip, http.server, json, re, socketserver, threading
 from pathlib import Path
@@ -25,6 +25,20 @@ def cache_key(url):
     u = urlsplit(url)
     params = sorted((k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if k != "api_key")
     return u.path + "?" + "&".join(f"{k}={v}" for k, v in params)
+
+
+def batch_from_singles(key, responses):
+    """Answer a batched source lookup (/sources?filter=openalex:S1|S2...) from the recorded single lookups."""
+    m = re.match(r"^/sources\?(?:.*&)?filter=openalex:([S\d|]+)(?:&|$)", key)
+    if not m:
+        return None
+    sel = re.search(r"[?&]select=([^&]*)", key)
+    results = []
+    for sid in m.group(1).split("|"):
+        one = next((k for k in responses if k.startswith(f"/sources/{sid}?") and (not sel or f"select={sel.group(1)}" in k)), None)
+        if one and responses[one]["status"] == 200:
+            results.append(json.loads(responses[one]["body"]))
+    return {"status": 200, "body": json.dumps({"meta": {"count": len(results)}, "results": results})}
 
 
 def norm(s):
@@ -51,13 +65,13 @@ def serve(port):
     return httpd
 
 
-def run_one(page, port, paper, rec):
+def run_one(page, port, paper, rec, tune=None):
     responses, missing = rec["responses"], []
     own = paper["id"]
 
     def answer(route):
         url = route.request.url
-        hit = responses.get(cache_key(url))
+        hit = responses.get(cache_key(url)) or batch_from_singles(cache_key(url), responses)
         if hit is None:
             missing.append(cache_key(url))
             return route.fulfill(status=404, body='{"error":"not recorded"}', content_type="application/json")
@@ -81,6 +95,7 @@ def run_one(page, port, paper, rec):
     page.fill("#ws-abstract", inp["abstract"])
     page.fill("#ws-keywords", inp.get("keywords") or "")
     page.check(f'input[name="ws-kind"][value="{paper["kind"]}"]')
+    page.evaluate("t => { window.__wsTune = t; }", tune or {})
     page.click("#ws-go")
     page.wait_for_function(f"() => {DONE.pattern!r}.length && new RegExp({DONE.pattern!r}, 'i').test(document.getElementById('ws-status').textContent)", timeout=60000)
     col = ".is-j" if paper["kind"] == "journal" else ".is-c"
@@ -114,6 +129,7 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "eval" / "replay_results.json"))
     ap.add_argument("--show", action="store_true", help="print each paper's top 3")
     ap.add_argument("--port", type=int, default=8771)
+    ap.add_argument("--tune", default="{}", help='ranking switches as JSON, e.g. {"sem2": true, "batchSrc": true}')
     a = ap.parse_args()
 
     papers = json.loads((ROOT / "eval" / "papers.json").read_text())["papers"]
@@ -131,7 +147,7 @@ def main():
                 print(f"skip {p['id']}: not recorded")
                 continue
             rec = json.loads(gzip.decompress(f.read_bytes()))
-            r = run_one(page, a.port, p, rec)
+            r = run_one(page, a.port, p, rec, json.loads(a.tune))
             rows.append(r)
             if a.show:
                 print(f"{r['rank'] or '-':>3}  {r['truth'][:40]:<40}  {' ; '.join(r['names'][:3])[:90]}"

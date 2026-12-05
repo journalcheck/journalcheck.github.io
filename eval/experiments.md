@@ -36,3 +36,20 @@ The bottleneck is the meaning-level evidence: 50 closest papers spread over many
 2. Fetch candidate journals in batches of 100 (`/sources?filter=openalex:S1|S2|...`, $0.0001 a call, tested), so a wider pool costs almost nothing in time.
 
 These change the queries, so they need new recordings rather than replays.
+
+# Search tweaks: second semantic query and batched journal lookups (Dec 2026, branch eval/search-tweaks)
+
+Both are switches in `TUNE` (`assets/submit.js`), off by default, so the live page is unchanged:
+
+- `sem2`: a second semantic search on the title and keywords alone, run after the first (semantic search allows one request a second). Papers found by both count once. Cost: one more semantic call, $0.001 a search, so a journal search goes from about $0.002 to $0.003.
+- `batchSrc`: candidate journals fetched with one `/sources?filter=openalex:S1|S2|...` call (up to 100) instead of 30 to 50 single lookups in rounds of five. Any id the list call misses falls back to a single lookup. It changes speed and request count, not which journals are scored: on a synthetic run the ranked list was identical with and without it. Cost: $0.0001 a call; single lookups are free.
+
+On ranking, `batchSrc` alone can only help through a wider pool, and the Nov 16 replays above already showed 80 or 200 keyword candidates gave no gain (14 vs 15 of 39). So the accuracy question is `sem2`.
+
+The Nov 16 recordings were never committed, and these switches change the queries, so the comparison needs one fresh recording:
+
+1. Serve the branch locally (`python3 -m http.server` in the repo), open `submit.html`, put a free OpenAlex key in Options (about $0.16 of the free daily allowance for all 50 papers; keyless allowance is too small).
+2. In the console, paste `eval/record.js`, then `const papers = await JCRec.papers(); await JCRec.run(papers);` It records with both switches on, plus single lookups for every venue seen, so one recording answers all four settings.
+3. Paste `eval/replay.js`, then `await JCReplay.load(); await JCReplay.compare();` for baseline, `sem2`, `batchSrc` and both: journals, computer-science journals and conferences, top 1 / 3 / 10 and MRR.
+
+Results: not yet recorded.

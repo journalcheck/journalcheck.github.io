@@ -11,7 +11,11 @@
  * work id, so a closed tab or a disconnect loses nothing. eval/replay.py reads
  * them back from eval/cache/<id>.json.gz.
  *
+ *   const papers = await JCRec.papers()   // eval/papers.json plus each paper's title, abstract and keywords (free lookups)
  *   await JCRec.run(papers)          // record the papers not recorded yet
+ *
+ * run() searches with both experimental switches on (second semantic query, batched journal lookups) and
+ * widens with single-source lookups, so one recording answers every combination of the switches on replay.
  *   await JCRec.list()               // [{id, bytes}]
  *   await JCRec.chunk(id, i, size)   // base64 slice of one gzipped record, for transfer
  */
@@ -116,17 +120,37 @@
   window.JCRec = {
     log: [],
     stop: false,
-    async run(papers, { minLeft = 0.003 } = {}) {
+    async run(papers, { minLeft = 0.003, tune = { sem2: true, batchSrc: true } } = {}) {
       const base = window.fetch;
       const done = new Set(await keys());
-      for (const p of papers) {
-        if (this.stop) break;
-        if (done.has(p.id)) continue;
-        const left = await recordOne(p, base, (x) => this.log.push(x));
-        if (left != null && +left < minLeft) { this.log.push({ stopped: "allowance nearly used", left }); break; }
-        await sleep(1500);
+      window.__wsTune = tune;
+      try {
+        for (const p of papers) {
+          if (this.stop) break;
+          if (done.has(p.id)) continue;
+          const left = await recordOne(p, base, (x) => this.log.push(x));
+          if (left != null && +left < minLeft) { this.log.push({ stopped: "allowance nearly used", left }); break; }
+          await sleep(1500);
+        }
+      } finally {
+        window.__wsTune = null;
       }
       this.finished = true;
+    },
+    // the test papers as a user would enter them: title, abstract (rebuilt from OpenAlex's word index) and OpenAlex keywords.
+    // Single-work lookups are free. Also stores them where eval/replay.js looks for them.
+    async papers(url = "eval/papers.json") {
+      const set = (await (await fetch(url)).json()).papers, out = [];
+      for (const p of set) {
+        const r = await fetch(`https://api.openalex.org/works/${p.id}?select=id,title,abstract_inverted_index,keywords`);
+        if (!r.ok) { this.log.push({ id: p.id, paper: `lookup ${r.status}` }); continue; }
+        const w = await r.json(), pos = [];
+        Object.entries(w.abstract_inverted_index || {}).forEach(([word, at]) => at.forEach((i) => { pos[i] = word; }));
+        out.push({ ...p, title: w.title || "", abstract: pos.filter(Boolean).join(" "), keywords: (w.keywords || []).map((k) => k.display_name).join("; ") });
+        await sleep(150);
+      }
+      localStorage.setItem("jc-eval-papers", JSON.stringify({ papers: out }));
+      return out;
     },
     async list() {
       const out = [];

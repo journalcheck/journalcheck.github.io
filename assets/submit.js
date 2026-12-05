@@ -192,22 +192,28 @@
   const SINCE = () => new Date().getFullYear() - YEARS_BACK;
   const GENERIC = new Set("machine learning,deep learning,artificial intelligence,neural network,neural networks,data analysis,case study,systematic review,literature review,proposed method,experimental results,large language models,big data".split(","));
 
-  /* the 50 papers closest in meaning to the title + abstract (OpenAlex semantic search, one call) */
+  /* the 50 papers closest in meaning to the title + abstract (OpenAlex semantic search, one call);
+     with TUNE.sem2, also the 50 closest to the title + keywords alone, which adds a second set of neighbours */
   const SEM_MAX = 1450;
   async function semantic(input) {
     // the free API rejects semantic queries over 1,500 characters, so keep the title and keywords whole
     // and cut the abstract at a word boundary to fit
-    const head = [input.title, input.keywords].filter(Boolean).join(". ");
+    const head = [input.title, input.keywords].filter(Boolean).join(". ").replace(/\s+/g, " ").trim();
     let text = [head, input.abstract].filter(Boolean).join(". ").replace(/\s+/g, " ").trim();
     if (text.length > SEM_MAX) text = text.slice(0, SEM_MAX).replace(/\s+\S*$/, "");
-    const q = { "search.semantic": text, filter: `publication_year:>${SINCE() - 1},is_retracted:false`, per_page: 50,
-      select: "id,title,publication_year,relevance_score,primary_location,primary_topic" };
+    const query = (t) => ({ "search.semantic": t, filter: `publication_year:>${SINCE() - 1},is_retracted:false`, per_page: 50,
+      select: "id,title,publication_year,relevance_score,primary_location,primary_topic" });
     // under heavy load OpenAlex pauses free semantic search (503, "retry in 60s"); rank on keywords alone then
-    let res;
-    try { res = (await oa("/works", q)).results || []; SEM_PAUSED = false; }
-    catch (err) { if (err.status !== 503) throw err; res = []; SEM_PAUSED = true; }
-    CLOSEST = res.length || 50;
-    return res;
+    const lists = [];
+    try { lists.push((await oa("/works", query(text))).results || []); SEM_PAUSED = false; }
+    catch (err) { if (err.status !== 503) throw err; SEM_PAUSED = true; }
+    // second query only when it would differ from the first; run after the first, since semantic search allows one request a second
+    const head2 = head.length > SEM_MAX ? head.slice(0, SEM_MAX).replace(/\s+\S*$/, "") : head;
+    if (T().sem2 && !SEM_PAUSED && head2 && head2 !== text) {
+      try { lists.push((await oa("/works", query(head2))).results || []); }
+      catch (err) { if (err.status !== 503) throw err; }
+    }
+    return lists;
   }
   /* how many matching papers each venue published (keyword search on the most specific phrases, grouped) */
   function focus(ts) {
@@ -226,11 +232,19 @@
     return m;
   }
   /* per-venue evidence from the semantic results; plus the paper's subject profile */
-  function fromSemantic(works) {
+  function fromSemantic(lists) {
     const by = {}, sub = {}, field = {};
-    const minRel = works.length ? Math.min(...works.map((w) => w.relevance_score || 0)) : 0;
-    works.forEach((w) => {
-      const r = Math.max(0.01, (w.relevance_score || 0) - minRel + 0.02);
+    // each list's scores are relative to its own weakest result; a paper found by both queries counts once, at its higher weight
+    const seen = new Map();
+    lists.forEach((works) => {
+      const minRel = works.length ? Math.min(...works.map((w) => w.relevance_score || 0)) : 0;
+      works.forEach((w) => {
+        const r = Math.max(0.01, (w.relevance_score || 0) - minRel + 0.02), k = w.id || w.title;
+        if (!seen.has(k) || seen.get(k).r < r) seen.set(k, { w, r });
+      });
+    });
+    CLOSEST = seen.size || 50;
+    seen.forEach(({ w, r }) => {
       const t = w.primary_topic;
       if (t && t.subfield) sub[t.subfield.display_name] = (sub[t.subfield.display_name] || 0) + r;
       if (t && t.field) field[t.field.display_name] = (field[t.field.display_name] || 0) + r;
@@ -271,6 +285,8 @@
     gateFloor: 0.35,                                  // fit is scaled by gateFloor + (1 - gateFloor) * scope
     wQuality: 0.15, cautionPenalty: 0.1,
     scopeMin: 0.15, kwShareMin: 0.005, kwScopeMin: 0.3,
+    sem2: false,                                      // second semantic query on title + keywords alone (+1 paid call)
+    batchSrc: false,                                  // fetch candidate journals 100 per call instead of one call each
   };
   const T = () => Object.assign({}, TUNE, window.__wsTune || {});
   const SRC_FIELDS = "id,display_name,issn_l,issn,host_organization_name,type,homepage_url,works_count,cited_by_count,summary_stats,is_oa,is_in_doaj,apc_usd,counts_by_year,topics,is_core";
@@ -295,6 +311,27 @@
     if (src.is_in_doaj || src.is_oa) return { usd: null, text: "Open access, fee not recorded" };
     return { usd: 0, text: "Subscription (no fee to publish closed)" };
   }
+  // single-source lookups are free on OpenAlex; fetch five at a time so a burst does not trip its rate limit
+  async function sourcesOneByOne(ids) {
+    const out = [];
+    for (let i = 0; i < ids.length; i += 5) out.push(...await Promise.all(ids.slice(i, i + 5).map((k) => oa(`/sources/${k}`, { select: SRC_FIELDS }).catch(() => null))));
+    return out;
+  }
+  // up to 100 sources per list call (an OR filter takes at most 100 values); any id the list call does not
+  // return, such as one OpenAlex has merged into another, falls back to a single lookup
+  async function sourcesBatch(ids) {
+    const got = {};
+    for (let i = 0; i < ids.length; i += 100) {
+      const part = ids.slice(i, i + 100);
+      try {
+        const d = await oa("/sources", { filter: `openalex:${part.join("|")}`, per_page: 100, select: SRC_FIELDS });
+        (d.results || []).forEach((s) => { got[sid(s.id)] = s; });
+      } catch (err) { /* fall back to single lookups below */ }
+    }
+    const miss = ids.filter((k) => !got[k]);
+    if (miss.length) (await sourcesOneByOne(miss)).forEach((s, i) => { got[miss[i]] = s; });
+    return ids.map((k) => got[k] || null);
+  }
   async function rankJournals(sem, counts, opt) {
     const t = T(), noProfile = !Object.keys(sem.profile.sub).length;
     const semJ = Object.values(sem.venues).filter((v) => v.type === "journal");
@@ -302,9 +339,7 @@
       ...semJ.sort((a, b) => b.sem - a.sem).slice(0, t.topSem).map((v) => v.id),
       ...Object.values(counts).sort((a, b) => b.count - a.count).slice(0, t.topKw).map((v) => v.id),
     ])];
-    // single-source lookups are free on OpenAlex; fetch five at a time so a burst does not trip its rate limit
-    const srcs = [];
-    for (let i = 0; i < ids.length; i += 5) srcs.push(...await Promise.all(ids.slice(i, i + 5).map((k) => oa(`/sources/${k}`, { select: SRC_FIELDS }).catch(() => null))));
+    const srcs = t.batchSrc ? await sourcesBatch(ids) : await sourcesOneByOne(ids);
     const maxSem = Math.max(0.001, ...semJ.map((v) => v.sem));
     const scored = ids.map((k, i) => ({ k, s: srcs[i] })).filter(({ s }) => s && s.type === "journal").map(({ k, s }) => {
       const v = sem.venues[k] || { sem: 0, n: 0, titles: [] }, cnt = (counts[k] || {}).count || 0;
