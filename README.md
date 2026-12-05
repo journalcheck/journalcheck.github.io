@@ -2,7 +2,7 @@
 
 The website of **JournalCheck**, an explainable checker for predatory and hijacked journals: <https://journalcheck.github.io/>
 
-Code, dataset and results: <https://github.com/journalcheck/journalcheck>. This repository holds the published copy of the site; its source is the `docs/` folder there, rebuilt with `python scripts/build_site.py`.
+Code, dataset and results: <https://github.com/journalcheck/journalcheck>. The journal data (`data/journals.json` and `data/journalcheck_dataset.csv`) is built there with `python scripts/build_site.py` and copied here. Everything else on the site, including the pages, scripts, conference data and `eval/`, is maintained in this repository, which is newer than the `docs/` copy there: don't copy `docs/` over this repository.
 
 ## Where to submit (beta)
 
