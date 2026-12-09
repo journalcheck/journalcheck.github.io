@@ -1,8 +1,12 @@
 # journalcheck.github.io
 
-The website of **JournalCheck**, an explainable checker for predatory and hijacked journals: <https://journalcheck.github.io/>
+**JournalCheck: check a journal before you send it your paper.** Live at **<https://journalcheck.github.io/>**.
 
-Code, dataset and results: <https://github.com/journalcheck/journalcheck>. This repository holds the published copy of the site; its source is the `docs/` folder there, rebuilt with `python scripts/build_site.py`.
+A free, open-source checker for predatory and hijacked journals. It tests a journal against 21 indicators from OpenAlex, Crossref, DOAJ, domain records, the journal's own website and public lists; a rule engine and a machine-learning model score the same evidence, and every verdict shows the evidence behind it.
+
+[![JournalCheck home page](img/readme-hero.webp)](https://journalcheck.github.io/)
+
+This repository holds the published copy of the site, served by GitHub Pages with no build step and no server: the live check, the dataset browser and *Where to submit* all run in the visitor's browser. Code, dataset and results are in [journalcheck/journalcheck](https://github.com/journalcheck/journalcheck); the site's source is its `docs/` folder, rebuilt with `python scripts/build_site.py`.
 
 ## Where to submit (beta)
 
